@@ -14,14 +14,13 @@ export const STATE_COOKIE_NAME = 'oauth_state_nonce';
 export const SESSION_COOKIE_NAME = 'oauth_session';
 
 export type UserSlot = 1 | 2;
-export type ComparisonMode = 'friends' | 'public-playlist' | 'demo';
+export type ComparisonMode = 'friends' | 'match';
 
 export interface ExportedPlaylistRecord {
   ownerName: string;
   name: string;
   url: string;
   trackCount: number;
-  simulated: boolean;
 }
 
 export interface UserSlotData {
@@ -59,6 +58,7 @@ interface PendingStateEntry {
   nonceHash: string;
   sessionId: string;
   userSlot: UserSlot;
+  returnPath: string;
   expiresAt: number;
 }
 
@@ -92,6 +92,16 @@ const pendingStates = (globalStore.__compatifyPendingStates ??= new Map());
 const sessions = (globalStore.__compatifySessions ??= new Map());
 const invites = (globalStore.__compatifyInvites ??= new Map());
 const jobs = (globalStore.__compatifyJobs ??= new Map());
+
+export function sanitizeReturnPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  // Allow only safe app paths: /, /match, /join/<CODE>
+  if (trimmed === '/' || trimmed === '/match') return trimmed;
+  if (/^\/join\/[A-Za-z0-9]{4,16}$/.test(trimmed)) return trimmed;
+  return '/';
+}
 
 export function getAppUrl(): string {
   const fromAppUrl = process.env['APP_URL']?.trim();
@@ -137,7 +147,6 @@ export function getStateCookieOptions() {
 export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
   if (!originHeader) return false;
   if (originHeader === getExpectedOrigin()) return true;
-  // Allow localhost development origin when APP_URL isn't set or running locally
   if (
     process.env['NODE_ENV'] !== 'production' &&
     /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader)
@@ -291,6 +300,7 @@ export function toClientSessionSnapshot(
 export function createOAuthState(
   sessionId: string,
   userSlot: UserSlot,
+  returnPath = '/',
 ): { state: string; nonce: string } {
   const now = Date.now();
   for (const [key, entry] of pendingStates.entries()) {
@@ -308,6 +318,7 @@ export function createOAuthState(
     nonceHash: sha256Hex(nonce),
     sessionId,
     userSlot,
+    returnPath: sanitizeReturnPath(returnPath),
     expiresAt: now + STATE_TTL_MS,
   });
   return { state, nonce };
@@ -316,7 +327,7 @@ export function createOAuthState(
 export function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
-): { sessionId: string; userSlot: UserSlot } | null {
+): { sessionId: string; userSlot: UserSlot; returnPath: string } | null {
   if (!incomingState || !cookieNonce) return null;
   const entry = pendingStates.get(incomingState);
   if (!entry) return null;
@@ -330,7 +341,11 @@ export function consumeOAuthState(
     crypto.timingSafeEqual(expectedBuf, actualBuf);
 
   if (!valid) return null;
-  return { sessionId: entry.sessionId, userSlot: entry.userSlot };
+  return {
+    sessionId: entry.sessionId,
+    userSlot: entry.userSlot,
+    returnPath: entry.returnPath,
+  };
 }
 
 export function createJob(
@@ -376,8 +391,14 @@ export function getJob(jobId: string | undefined): FetchJob | null {
 export function renderOAuthCallbackHtml(
   success: boolean,
   userSlot?: UserSlot,
+  returnPath = '/',
   errorMessage?: string,
 ): string {
+  const safePath = sanitizeReturnPath(returnPath);
+  const redirectTarget = success
+    ? safePath
+    : `${safePath}?oauth_error=${encodeURIComponent(errorMessage || 'Authentication failed')}`;
+
   const payload = success
     ? { type: 'OAUTH_AUTH_SUCCESS', userSlot: userSlot ?? 1 }
     : {
@@ -385,9 +406,10 @@ export function renderOAuthCallbackHtml(
         error: errorMessage || 'Authentication failed',
       };
   const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const safeRedirectJson = JSON.stringify(redirectTarget).replace(/</g, '\\u003c');
   const statusText = success
-    ? 'Connected to Spotify! This window will close automatically.'
-    : 'Authentication failed. You can close this window and try again.';
+    ? 'Connected to Spotify! Returning to Compatify...'
+    : 'Authentication failed. Returning to Compatify...';
 
   return `<!doctype html>
 <html lang="en">
@@ -402,11 +424,12 @@ export function renderOAuthCallbackHtml(
     <script>
       (function () {
         var msg = ${safeJson};
+        var redirectUrl = ${safeRedirectJson};
         if (window.opener) {
           window.opener.postMessage(msg, window.location.origin);
           window.close();
         } else {
-          window.location.href = '/';
+          window.location.replace(redirectUrl);
         }
       })();
     </script>

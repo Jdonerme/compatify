@@ -1,23 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, ListMusic, Play, Users } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { InviteFriendPanel } from './components/InviteFriendPanel.tsx';
 import { LoadingProgress } from './components/LoadingProgress.tsx';
 import { MascotEmblem } from './components/MascotEmblem.tsx';
 import { ResultsDashboard } from './components/ResultsDashboard.tsx';
 import { SourcePicker } from './components/SourcePicker.tsx';
-import { TopBar } from './components/TopBar.tsx';
 import {
   fetchSession,
   joinInvite,
   launchSpotifyOAuth,
   logoutSession,
   pollJob,
-  resetSession,
-  startDemoSession,
   startLoadingSources,
 } from './lib/api.ts';
 import type {
-  AppConfig,
   ClientSessionSnapshot,
   ComparisonMode,
   FetchJobStatus,
@@ -29,27 +25,19 @@ function getInviteCodeFromPath(): string | null {
   return match?.[1] ? match[1].toUpperCase() : null;
 }
 
-function getInitialModeFromPath(): ComparisonMode {
-  if (window.location.pathname.toLowerCase().startsWith('/match')) {
-    return 'public-playlist';
-  }
-  return 'friends';
+function isHiddenMatchPath(): boolean {
+  return window.location.pathname.toLowerCase().replace(/\/+$/, '') === '/match';
 }
 
 export function App() {
   const [booting, setBooting] = useState(true);
   const [session, setSession] = useState<ClientSessionSnapshot | null>(null);
-  const [config, setConfig] = useState<AppConfig>({
-    spotifyConfigured: false,
-    redirectUri: `${window.location.origin}/auth/callback`,
-    defaultMatchPlaylistId: '10eJ5YNR0xdDUUgZkx48MP',
-  });
-  const [selectedMode, setSelectedMode] = useState<ComparisonMode>(
-    getInitialModeFromPath,
-  );
+  const [isMatchRoute] = useState<boolean>(isHiddenMatchPath);
   const [inviteJoinCode, setInviteJoinCode] = useState<string | null>(
     getInviteCodeFromPath,
   );
+
+  const activeMode: ComparisonMode = isMatchRoute ? 'match' : 'friends';
 
   const [connectingSlot, setConnectingSlot] = useState<UserSlot | null>(null);
   const [activeJob, setActiveJob] = useState<FetchJobStatus | null>(null);
@@ -67,6 +55,14 @@ export function App() {
   useEffect(() => {
     let active = true;
 
+    // Pick up any OAuth error returned from a same-window redirect and clean the URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const oauthError = urlParams.get('oauth_error');
+    if (oauthError) {
+      setErrorMessage(oauthError);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
     async function bootstrap() {
       try {
         const code = getInviteCodeFromPath();
@@ -74,15 +70,14 @@ export function App() {
           const data = await joinInvite(code);
           if (!active) return;
           setSession(data.session);
-          setConfig(data.config);
-          setSelectedMode(data.session.mode);
         } else {
           const data = await fetchSession();
           if (!active) return;
-          setSession(data.session);
-          setConfig(data.config);
-          if (data.session) {
-            setSelectedMode(data.session.mode);
+          // Keep hidden /match sessions strictly isolated from normal / sessions
+          if (data.session && data.session.mode === activeMode) {
+            setSession(data.session);
+          } else {
+            setSession(null);
           }
         }
       } catch (err) {
@@ -100,34 +95,16 @@ export function App() {
       active = false;
       stopJobPolling();
     };
-  }, [stopJobPolling]);
-
-  const handleSelectMode = async (mode: ComparisonMode) => {
-    setErrorMessage(null);
-    stopJobPolling();
-    setActiveJob(null);
-    setInviteJoinCode(null);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState({}, '', '/');
-    }
-    setSelectedMode(mode);
-    if (session) {
-      try {
-        await logoutSession();
-      } catch {
-        // Ignore
-      }
-      setSession(null);
-    }
-  };
+  }, [activeMode, stopJobPolling]);
 
   const handleReset = async () => {
     setErrorMessage(null);
     stopJobPolling();
     setActiveJob(null);
     setInviteJoinCode(null);
-    if (window.location.pathname !== '/') {
-      window.history.replaceState({}, '', '/');
+    const targetPath = isMatchRoute ? '/match' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.replaceState({}, '', targetPath);
     }
     try {
       await logoutSession();
@@ -137,38 +114,26 @@ export function App() {
     setSession(null);
   };
 
-  const handleStartDemo = async (instant = false) => {
-    setErrorMessage(null);
-    stopJobPolling();
-    setActiveJob(null);
-    setInviteJoinCode(null);
-    try {
-      const data = await startDemoSession(instant);
-      setSession(data.session);
-      setConfig(data.config);
-      setSelectedMode('demo');
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Could not start Demo Mode.',
-      );
-    }
-  };
-
   const handleConnectSpotify = async (userSlot: UserSlot) => {
     setErrorMessage(null);
     setConnectingSlot(userSlot);
     try {
-      if (userSlot === 1 && !inviteJoinCode && !session) {
-        await resetSession(selectedMode);
-      }
+      const inviteCodeForSlot =
+        userSlot === 2
+          ? (inviteJoinCode ?? session?.inviteCode ?? undefined)
+          : undefined;
       await launchSpotifyOAuth({
         userSlot,
-        mode: selectedMode,
-        inviteCode: userSlot === 2 ? (inviteJoinCode ?? undefined) : undefined,
+        mode: activeMode,
+        inviteCode: inviteCodeForSlot,
       });
       const latest = await fetchSession();
       setSession(latest.session);
-      setConfig(latest.config);
+      if (!latest.session?.users[userSlot].connected) {
+        setErrorMessage(
+          'Spotify connected, but your browser blocked cookies inside this preview frame. Open the app in its own tab or allow cookies to continue.',
+        );
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Spotify login failed.',
@@ -183,7 +148,6 @@ export function App() {
     selection: {
       includeSaved: boolean;
       playlistIds: string[];
-      publicPlaylistInput?: string;
     },
   ) => {
     setErrorMessage(null);
@@ -192,7 +156,6 @@ export function App() {
         userSlot,
         includeSaved: selection.includeSaved,
         playlistIds: selection.playlistIds,
-        publicPlaylistInput: selection.publicPlaylistInput,
       });
 
       setActiveJob({
@@ -257,7 +220,7 @@ export function App() {
       );
     }
 
-    // 1. Results ready!
+    // 1. Results ready
     if (session?.results) {
       return (
         <ResultsDashboard
@@ -270,7 +233,8 @@ export function App() {
 
     // 2. Friend arrived via /join/:code invite link
     if (inviteJoinCode && session && !session.users[2].connected) {
-      const inviterName = session.users[1].profile?.displayName ?? 'Your friend';
+      const inviterName =
+        session.users[1].profile?.displayName ?? 'Your friend';
       return (
         <div className="mx-auto w-full max-w-xl rounded-xl border border-[#1E3A4A] bg-[#0B1E29]/90 p-8 text-center backdrop-blur-md">
           <MascotEmblem size="md" alt="Compatify headphones mascot" />
@@ -305,20 +269,30 @@ export function App() {
     }
 
     // 3. User 2 connected, needs to pick their sources
-    if (session && session.users[2].connected && !session.users[2].tracksLoaded && session.users[1].tracksLoaded) {
+    if (
+      session &&
+      session.users[2].connected &&
+      !session.users[2].tracksLoaded &&
+      session.users[1].tracksLoaded
+    ) {
       return (
         <SourcePicker
           userSlot={2}
           displayName={session.users[2].profile?.displayName ?? 'Friend'}
           mode={session.mode}
-          defaultMatchPlaylistId={config.defaultMatchPlaylistId}
+          onStartOver={handleReset}
           onSubmit={(sel) => handleLoadSources(2, sel)}
         />
       );
     }
 
     // 4. User 1 connected & loaded, waiting for User 2 (Friends mode)
-    if (session && session.users[1].tracksLoaded && !session.users[2].connected) {
+    if (
+      session &&
+      session.mode === 'friends' &&
+      session.users[1].tracksLoaded &&
+      !session.users[2].connected
+    ) {
       return (
         <InviteFriendPanel
           session={session}
@@ -326,24 +300,29 @@ export function App() {
           error={errorMessage}
           onSessionUpdated={setSession}
           onConnectSameDevice={() => handleConnectSpotify(2)}
+          onStartOver={handleReset}
         />
       );
     }
 
     // 5. User 1 connected, needs to pick their sources
-    if (session && session.users[1].connected && !session.users[1].tracksLoaded) {
+    if (
+      session &&
+      session.users[1].connected &&
+      !session.users[1].tracksLoaded
+    ) {
       return (
         <SourcePicker
           userSlot={1}
           displayName={session.users[1].profile?.displayName ?? 'You'}
           mode={session.mode}
-          defaultMatchPlaylistId={config.defaultMatchPlaylistId}
+          onStartOver={handleReset}
           onSubmit={(sel) => handleLoadSources(1, sel)}
         />
       );
     }
 
-    // 6. Default Landing Hero — built right around the custom headphones art & concert backdrop
+    // 6. Landing Hero — clean, focused, no top nav bar, no demo mode, no public playlist toggle
     return (
       <div className="mx-auto w-full max-w-4xl">
         <div className="rounded-2xl border border-[#1E3A4A]/90 bg-[#0B1E29]/82 px-6 py-10 text-center backdrop-blur-md sm:px-12 sm:py-14">
@@ -353,67 +332,29 @@ export function App() {
             className="mx-auto mt-5 max-w-2xl font-display text-4xl font-extrabold tracking-tight text-[#F1F8FB] sm:text-5xl"
             style={{ textWrap: 'balance' }}
           >
-            How compatible are your music tastes?
+            {isMatchRoute
+              ? 'How compatible are our music tastes?'
+              : 'How compatible are your music tastes?'}
           </h1>
 
           <p className="mx-auto mt-4 max-w-xl text-base leading-relaxed text-[#B6CED9]">
-            Compare Spotify saved libraries and playlists with a friend—even
-            across deluxe albums, remasters, and acoustic versions—and build a
-            shared playlist of everything you both love.
+            {isMatchRoute
+              ? 'Connect your Spotify account to compare your saved library and playlists, see your compatibility score, and build a shared playlist of the songs we both love.'
+              : 'Compare Spotify saved libraries and playlists with a friend—even across deluxe albums, remasters, and acoustic versions—and build a shared playlist of everything you both love.'}
           </p>
 
-          {/* Clean segmented mode selector */}
-          <div className="mt-8 inline-flex rounded-lg border border-[#1E3A4A] bg-[#07151D]/90 p-1">
-            <button
-              type="button"
-              onClick={() => setSelectedMode('friends')}
-              className={`inline-flex cursor-pointer items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                selectedMode === 'friends'
-                  ? 'bg-[#173647] text-[#F1F8FB]'
-                  : 'text-[#9BB7C4] hover:text-[#F1F8FB]'
-              }`}
-            >
-              <Users className="h-4 w-4 text-[#B5E2F0]" aria-hidden="true" />
-              Compare with a Friend
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedMode('public-playlist')}
-              className={`inline-flex cursor-pointer items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                selectedMode === 'public-playlist'
-                  ? 'bg-[#173647] text-[#F1F8FB]'
-                  : 'text-[#9BB7C4] hover:text-[#F1F8FB]'
-              }`}
-            >
-              <ListMusic
-                className="h-4 w-4 text-[#B5E2F0]"
-                aria-hidden="true"
-              />
-              Match a Public Playlist
-            </button>
-          </div>
-
-          {/* Primary CTA + Secondary Demo Action */}
-          <div className="mt-7 flex flex-col items-center justify-center gap-3 sm:flex-row">
+          {/* Single focused primary CTA */}
+          <div className="mt-8 flex justify-center">
             <button
               type="button"
               onClick={() => handleConnectSpotify(1)}
               disabled={connectingSlot === 1}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1DB954] px-7 py-3.5 text-sm font-semibold text-[#04140A] transition-colors hover:bg-[#22C95E] disabled:opacity-60 sm:w-auto whitespace-nowrap shrink-0"
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1DB954] px-8 py-3.5 text-sm font-semibold text-[#04140A] transition-colors hover:bg-[#22C95E] disabled:opacity-60 sm:w-auto whitespace-nowrap shrink-0"
             >
               {connectingSlot === 1
                 ? 'Connecting to Spotify...'
                 : 'Log In with Spotify'}
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleStartDemo(true)}
-              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#2A4C5E] bg-[#0F2633]/90 px-6 py-3.5 text-sm font-medium text-[#F1F8FB] transition-colors hover:border-[#B5E2F0]/60 hover:bg-[#153547] sm:w-auto whitespace-nowrap shrink-0"
-            >
-              <Play className="h-4 w-4 text-[#B5E2F0]" aria-hidden="true" />
-              Try Demo Comparison
             </button>
           </div>
 
@@ -423,22 +364,6 @@ export function App() {
               className="mx-auto mt-5 max-w-lg text-sm text-[#F87171]"
             >
               {errorMessage}
-            </p>
-          )}
-
-          {!config.spotifyConfigured && (
-            <p className="mx-auto mt-5 max-w-lg text-xs text-[#9BB7C4]">
-              Spotify API keys are not configured yet — try{' '}
-              <button
-                type="button"
-                onClick={() => handleStartDemo(false)}
-                className="cursor-pointer font-medium text-[#B5E2F0] hover:underline"
-              >
-                Interactive Demo Mode
-              </button>{' '}
-              or add <span className="font-mono">SPOTIFY_CLIENT_ID</span> &amp;{' '}
-              <span className="font-mono">SPOTIFY_CLIENT_SECRET</span> in
-              Secrets.
             </p>
           )}
 
@@ -455,11 +380,12 @@ export function App() {
             </div>
             <div>
               <h2 className="font-display text-sm font-semibold text-[#F1F8FB]">
-                Remote Invite Links
+                {isMatchRoute ? 'Top Shared Insights' : 'Remote Invite Links'}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#9BB7C4]">
-                Send a friend a quick link to connect from their own phone or
-                laptop, or sign in side-by-side on the same screen.
+                {isMatchRoute
+                  ? 'See your top shared artists, albums, and personalized tracks from each library.'
+                  : 'Send a friend a quick link to connect from their own phone or laptop, or sign in side-by-side on the same screen.'}
               </p>
             </div>
             <div>
@@ -468,7 +394,7 @@ export function App() {
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#9BB7C4]">
                 Filter matched tracks, discover unshared songs from each
-                other&apos;s libraries, and export straight to Spotify.
+                library, and export straight to Spotify.
               </p>
             </div>
           </div>
@@ -477,7 +403,9 @@ export function App() {
     );
   };
 
-  const useBlurredBackdrop = Boolean(session?.results || session?.users[1].connected);
+  const useBlurredBackdrop = Boolean(
+    session?.results || session?.users[1].connected,
+  );
 
   return (
     <div className="relative min-h-screen flex flex-col">
@@ -495,20 +423,6 @@ export function App() {
         />
         <div className="absolute inset-0 bg-gradient-to-b from-[#071B24]/82 via-[#09202B]/88 to-[#06121A]/96" />
       </div>
-
-      <TopBar
-        activeNav={
-          session?.mode === 'demo'
-            ? 'demo'
-            : selectedMode === 'public-playlist'
-              ? 'public-playlist'
-              : 'friends'
-        }
-        hasActiveSession={Boolean(session)}
-        onSelectMode={handleSelectMode}
-        onStartDemo={() => handleStartDemo(false)}
-        onReset={handleReset}
-      />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
         {renderStage()}

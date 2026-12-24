@@ -44,16 +44,6 @@ export function resetSession(mode: ComparisonMode) {
   });
 }
 
-export function startDemoSession(instant = false) {
-  return apiFetch<{
-    session: ClientSessionSnapshot;
-    config: AppConfig;
-  }>('/api/demo/start', {
-    method: 'POST',
-    body: JSON.stringify({ instant }),
-  });
-}
-
 export function joinInvite(code: string) {
   return apiFetch<{
     session: ClientSessionSnapshot;
@@ -71,7 +61,6 @@ export function startLoadingSources(params: {
   userSlot: UserSlot;
   includeSaved: boolean;
   playlistIds: string[];
-  publicPlaylistInput?: string;
 }) {
   return apiFetch<{ jobId: string }>('/api/sources/load', {
     method: 'POST',
@@ -111,8 +100,20 @@ export function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin;
 }
 
+function isRunningInsideIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Trigger Spotify OAuth directly in a popup (works in both AI Studio iframe and Heroku).
+ * Starts Spotify OAuth:
+ * - On top-level browser tabs (e.g. Heroku), navigates directly in the exact same window
+ *   and returns to the same route after login.
+ * - Inside cross-origin iframes (e.g. AI Studio preview, where Spotify blocks framing),
+ *   opens a temporary login popup that immediately closes itself and updates this same app window.
  */
 export async function launchSpotifyOAuth(options: {
   userSlot: UserSlot;
@@ -122,17 +123,26 @@ export async function launchSpotifyOAuth(options: {
   const qs = new URLSearchParams({
     user: String(options.userSlot),
     mode: options.mode,
+    returnPath: window.location.pathname,
   });
   if (options.inviteCode) {
     qs.set('invite', options.inviteCode);
   }
 
-  const { url } = await apiFetch<{ url: string }>(
-    `/api/auth/url?${qs.toString()}`,
-  );
+  const startUrl = `/auth/start?${qs.toString()}`;
 
+  // Top-level tab (Heroku / direct browser): full same-window redirect — zero extra windows
+  if (!isRunningInsideIframe()) {
+    window.location.assign(startUrl);
+    return new Promise<void>(() => {
+      // Keep pending while browser navigates to Spotify
+    });
+  }
+
+  // Embedded iframe (AI Studio preview): open synchronously inside click gesture so
+  // browsers never block the popup AND /auth/start sets state cookies first-party
   const popup = window.open(
-    url,
+    startUrl,
     'compatify_spotify_oauth',
     'width=560,height=720',
   );
@@ -175,12 +185,13 @@ export async function launchSpotifyOAuth(options: {
       if (!popup.closed || settled) return;
       cleanup();
       try {
-        // Re-check session status in case COOP severed window.opener
         const { session } = await fetchSession();
         if (session?.users[options.userSlot].connected) {
           resolve();
         } else {
-          reject(new Error('Spotify login window was closed before completing.'));
+          reject(
+            new Error('Spotify login window was closed before completing.'),
+          );
         }
       } catch {
         reject(new Error('Spotify login window was closed before completing.'));

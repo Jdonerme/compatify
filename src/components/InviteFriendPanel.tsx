@@ -10,6 +10,7 @@ interface InviteFriendPanelProps {
   error: string | null;
   onSessionUpdated: (next: ClientSessionSnapshot) => void;
   onConnectSameDevice: () => void;
+  onStartOver: () => void;
 }
 
 export function InviteFriendPanel({
@@ -18,6 +19,7 @@ export function InviteFriendPanel({
   error,
   onSessionUpdated,
   onConnectSameDevice,
+  onStartOver,
 }: InviteFriendPanelProps) {
   const [copied, setCopied] = useState(false);
 
@@ -133,6 +135,14 @@ export function InviteFriendPanel({
             {error}
           </p>
         )}
+
+        <button
+          type="button"
+          onClick={onStartOver}
+          className="mt-1 cursor-pointer text-xs font-medium text-[#9BB7C4] hover:text-[#F1F8FB] hover:underline"
+        >
+          Start over
+        </button>
       </div>
     </div>
   );

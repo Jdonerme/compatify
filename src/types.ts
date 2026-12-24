@@ -1,5 +1,5 @@
 export type UserSlot = 1 | 2;
-export type ComparisonMode = 'friends' | 'public-playlist' | 'demo';
+export type ComparisonMode = 'friends' | 'match';
 
 export interface SpotifyUser {
   id: string;
@@ -59,7 +59,6 @@ export interface ExportedPlaylistRecord {
   name: string;
   url: string;
   trackCount: number;
-  simulated: boolean;
 }
 
 export interface ClientUserSlotSnapshot {
@@ -84,7 +83,6 @@ export interface ClientSessionSnapshot {
 export interface AppConfig {
   spotifyConfigured: boolean;
   redirectUri: string;
-  defaultMatchPlaylistId: string;
 }
 
 export interface FetchJobStatus {

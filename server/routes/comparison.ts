@@ -1,11 +1,10 @@
 import { Router } from 'express';
 import { compareLibraries } from '../algs.ts';
-import { getDemoUser1, getDemoUser2 } from '../demoData.ts';
+import { sendMatchNotificationEmail } from '../notifications.ts';
 import type { Song } from '../song.ts';
 import {
   addTracksToPlaylist,
   createPlaylist,
-  extractSpotifyPlaylistId,
   getPlaylistTracks,
   getPublicPlaylist,
   getUserPlaylists,
@@ -28,8 +27,8 @@ import {
   type UserSlot,
 } from '../state.ts';
 
-const DEFAULT_MATCH_PLAYLIST_ID =
-  process.env['MATCH_PLAYLIST_ID']?.trim() || '10eJ5YNR0xdDUUgZkx48MP';
+const HIDDEN_MATCH_PLAYLIST_ID =
+  process.env['MATCH_PLAYLIST_ID']?.trim() || '26qkIrdsW11IJinhck996S';
 
 export const comparisonRouter = Router();
 
@@ -41,7 +40,6 @@ function getConfigMeta() {
   return {
     spotifyConfigured,
     redirectUri: getRedirectUri('/auth/callback'),
-    defaultMatchPlaylistId: DEFAULT_MATCH_PLAYLIST_ID,
   };
 }
 
@@ -70,54 +68,8 @@ comparisonRouter.post('/api/session/reset', (req, res) => {
   }
 
   const mode: ComparisonMode =
-    req.body?.mode === 'public-playlist' ? 'public-playlist' : 'friends';
+    req.body?.mode === 'match' ? 'match' : 'friends';
   const session = createSession(mode);
-
-  res.cookie(SESSION_COOKIE_NAME, session.id, {
-    ...getBaseCookieOptions(),
-    maxAge: 24 * 60 * 60 * 1000,
-  });
-
-  res.json({
-    session: toClientSessionSnapshot(session),
-    config: getConfigMeta(),
-  });
-});
-
-comparisonRouter.post('/api/demo/start', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
-    res.status(403).json({ error: 'Forbidden origin' });
-    return;
-  }
-
-  const instant = Boolean(req.body?.instant);
-  const demo1 = getDemoUser1();
-  const demo2 = getDemoUser2();
-  const session = createSession('demo');
-
-  session.users[1].profile = demo1.user;
-  session.users[1].playlists = demo1.playlists;
-  session.users[2].profile = demo2.user;
-  session.users[2].playlists = demo2.playlists;
-
-  if (instant) {
-    session.users[1].tracks = [
-      ...demo1.savedTracks,
-      ...demo1.playlistTracks['demo-pl-roadtrip'],
-      ...demo1.playlistTracks['demo-pl-latenight'],
-    ];
-    session.users[1].tracksLoaded = true;
-    session.users[1].selectedSourceLabel = 'Saved Songs + 2 playlists';
-
-    session.users[2].tracks = [
-      ...demo2.savedTracks,
-      ...demo2.playlistTracks['demo-pl-indie'],
-    ];
-    session.users[2].tracksLoaded = true;
-    session.users[2].selectedSourceLabel = 'Saved Songs + 1 playlist';
-
-    finalizeComparisonIfReady(session);
-  }
 
   res.cookie(SESSION_COOKIE_NAME, session.id, {
     ...getBaseCookieOptions(),
@@ -135,7 +87,8 @@ comparisonRouter.get('/api/invites/:code', (req, res) => {
   const session = getSessionByInviteCode(code);
   if (!session) {
     res.status(404).json({
-      error: 'Invite link not found or expired. Ask your friend to start a new Compatify session.',
+      error:
+        'Invite link not found or expired. Ask your friend to start a new Compatify session.',
     });
     return;
   }
@@ -169,13 +122,6 @@ comparisonRouter.get('/api/playlists', async (req, res) => {
 
   if (slotData.playlists) {
     res.json({ playlists: slotData.playlists });
-    return;
-  }
-
-  if (session.mode === 'demo') {
-    const bundle = userSlot === 1 ? getDemoUser1() : getDemoUser2();
-    slotData.playlists = bundle.playlists;
-    res.json({ playlists: bundle.playlists });
     return;
   }
 
@@ -213,10 +159,6 @@ comparisonRouter.post('/api/sources/load', (req, res) => {
   const playlistIds: string[] = Array.isArray(req.body?.playlistIds)
     ? req.body.playlistIds.map(String)
     : [];
-  const publicPlaylistInput =
-    typeof req.body?.publicPlaylistInput === 'string'
-      ? req.body.publicPlaylistInput
-      : '';
 
   if (!includeSaved && playlistIds.length === 0) {
     res.status(400).json({
@@ -240,77 +182,59 @@ comparisonRouter.post('/api/sources/load', (req, res) => {
 
   void (async () => {
     try {
+      const token = slotData.accessToken;
+      if (!token) {
+        throw new Error('Spotify session expired. Please reconnect.');
+      }
+
       const collected: Song[] = [];
 
-      if (session.mode === 'demo') {
-        const bundle = userSlot === 1 ? getDemoUser1() : getDemoUser2();
-        if (includeSaved) {
-          job.stageLabel = `Loading ${displayName}'s Saved Songs...`;
-          await new Promise((r) => setTimeout(r, 250));
-          collected.push(...bundle.savedTracks);
-          job.loadedCount = collected.length;
-        }
-        for (const pid of playlistIds) {
-          const pl = bundle.playlists.find((p) => p.id === pid);
-          if (!pl) continue;
-          job.stageLabel = `Loading playlist "${pl.name}"...`;
-          await new Promise((r) => setTimeout(r, 200));
-          collected.push(...(bundle.playlistTracks[pid] ?? []));
-          job.loadedCount = collected.length;
-        }
-      } else {
-        const token = slotData.accessToken;
-        if (!token) {
-          throw new Error('Spotify session expired. Please reconnect.');
-        }
+      if (includeSaved) {
+        job.stageLabel = `Loading ${displayName}'s Saved Songs...`;
+        const saved = await getUserSavedTracks(token, (count) => {
+          job.loadedCount = collected.length + count;
+        });
+        collected.push(...saved);
+        job.loadedCount = collected.length;
+      }
 
-        if (includeSaved) {
-          job.stageLabel = `Loading ${displayName}'s Saved Songs...`;
-          const saved = await getUserSavedTracks(token, (count) => {
-            job.loadedCount = collected.length + count;
-          });
-          collected.push(...saved);
-          job.loadedCount = collected.length;
-        }
+      const playlistMap = new Map(
+        (slotData.playlists ?? []).map((p) => [p.id, p.name]),
+      );
+      for (let i = 0; i < playlistIds.length; i++) {
+        const pid = playlistIds[i];
+        const plName = playlistMap.get(pid) ?? `Playlist ${i + 1}`;
+        job.stageLabel = `Loading "${plName}" (${i + 1}/${playlistIds.length})...`;
+        const tracks = await getPlaylistTracks(token, pid, (count) => {
+          job.loadedCount = collected.length + count;
+        });
+        collected.push(...tracks);
+        job.loadedCount = collected.length;
+      }
 
-        const playlistMap = new Map(
-          (slotData.playlists ?? []).map((p) => [p.id, p.name]),
+      // In hidden custom match mode (/match), compare against the configured playlist
+      if (session.mode === 'match' && userSlot === 1) {
+        job.stageLabel = 'Loading comparison playlist...';
+        const targetPlaylist = await getPublicPlaylist(
+          token,
+          HIDDEN_MATCH_PLAYLIST_ID,
         );
-        for (let i = 0; i < playlistIds.length; i++) {
-          const pid = playlistIds[i];
-          const plName = playlistMap.get(pid) ?? `Playlist ${i + 1}`;
-          job.stageLabel = `Loading "${plName}" (${i + 1}/${playlistIds.length})...`;
-          const tracks = await getPlaylistTracks(token, pid, (count) => {
+        const targetTracks = await getPlaylistTracks(
+          token,
+          targetPlaylist.id,
+          (count) => {
             job.loadedCount = collected.length + count;
-          });
-          collected.push(...tracks);
-          job.loadedCount = collected.length;
-        }
-
-        // In Public Playlist Match Mode, immediately load the target public playlist as User 2
-        if (session.mode === 'public-playlist' && userSlot === 1) {
-          const parsedId =
-            extractSpotifyPlaylistId(publicPlaylistInput) ||
-            DEFAULT_MATCH_PLAYLIST_ID;
-          job.stageLabel = 'Loading target public Spotify playlist...';
-          const targetPlaylist = await getPublicPlaylist(token, parsedId);
-          const targetTracks = await getPlaylistTracks(
-            token,
-            targetPlaylist.id,
-            (count) => {
-              job.loadedCount = collected.length + count;
-            },
-          );
-          session.publicPlaylistName = targetPlaylist.name;
-          session.users[2].profile = {
-            id: targetPlaylist.id,
-            displayName: targetPlaylist.name,
-            avatarUrl: targetPlaylist.imageUrl,
-          };
-          session.users[2].tracks = targetTracks;
-          session.users[2].tracksLoaded = true;
-          session.users[2].selectedSourceLabel = 'Public Spotify Playlist';
-        }
+          },
+        );
+        session.publicPlaylistName = targetPlaylist.name;
+        session.users[2].profile = {
+          id: targetPlaylist.id,
+          displayName: targetPlaylist.name,
+          avatarUrl: targetPlaylist.imageUrl,
+        };
+        session.users[2].tracks = targetTracks;
+        session.users[2].tracksLoaded = true;
+        session.users[2].selectedSourceLabel = targetPlaylist.name;
       }
 
       const sourceParts: string[] = [];
@@ -326,6 +250,34 @@ comparisonRouter.post('/api/sources/load', (req, res) => {
       if (session.users[1].tracksLoaded && session.users[2].tracksLoaded) {
         job.stageLabel = 'Matching songs across editions and versions...';
         finalizeComparisonIfReady(session);
+
+        // Notify via Mailgun when someone completes a match using the hidden /match link
+        if (session.mode === 'match' && session.results) {
+          const r = session.results;
+          const topArtistsText =
+            r.topArtists.length > 0
+              ? r.topArtists
+                  .map((a, idx) => `${idx + 1}. ${a.name} (${a.count})`)
+                  .join('\n')
+              : 'None';
+          const userId = slotData.profile?.id ?? 'unknown';
+          void sendMatchNotificationEmail({
+            subject: `Compatify Match: ${displayName} (${r.overlapScore}% compatibility)`,
+            text: [
+              `Someone just ran a Compatify match using your custom /match link!`,
+              ``,
+              `User: ${displayName} (Spotify ID: ${userId})`,
+              `Sources included: ${slotData.selectedSourceLabel || 'Unknown'} (${r.user1UniqueCount} unique songs)`,
+              `Target playlist: ${session.publicPlaylistName || 'Match Playlist'} (${r.user2UniqueCount} unique songs)`,
+              `Overlap Score: ${r.overlapScore}%`,
+              `Balanced Jaccard Score: ${r.jaccardScore}%`,
+              `Matched Songs: ${r.uniqueMatchedCount} unique (${r.totalMatchedVersions} total versions)`,
+              ``,
+              `Top Shared Artists:`,
+              topArtistsText,
+            ].join('\n'),
+          });
+        }
       }
 
       job.status = 'done';
@@ -380,12 +332,14 @@ comparisonRouter.post('/api/export', async (req, res) => {
     ? req.body.trackUris.map(String)
     : [];
   const validUris = rawUris.filter(
-    (uri) => uri.startsWith('spotify:track:') && !uri.startsWith('spotify:local:'),
+    (uri) =>
+      uri.startsWith('spotify:track:') && !uri.startsWith('spotify:local:'),
   );
 
   if (validUris.length === 0) {
     res.status(400).json({
-      error: 'Select at least one non-local Spotify track to create a playlist.',
+      error:
+        'Select at least one non-local Spotify track to create a playlist.',
     });
     return;
   }
@@ -393,7 +347,7 @@ comparisonRouter.post('/api/export', async (req, res) => {
   const user1Name = session.users[1].profile?.displayName ?? 'User 1';
   const user2Name = session.users[2].profile?.displayName ?? 'User 2';
   const defaultName =
-    session.mode === 'public-playlist'
+    session.mode === 'match'
       ? `Compatify — ${user1Name} × ${user2Name}`
       : `Compatify — ${user1Name} + ${user2Name}`;
 
@@ -406,35 +360,6 @@ comparisonRouter.post('/api/export', async (req, res) => {
     req.body?.target === 'user1' || req.body?.target === 'user2'
       ? req.body.target
       : 'both';
-
-  // Demo mode simulates playlist creation cleanly
-  if (session.mode === 'demo') {
-    const simulated: ExportedPlaylistRecord[] = [];
-    if (target === 'both' || target === 'user1') {
-      simulated.push({
-        ownerName: user1Name,
-        name: playlistName,
-        url: 'https://open.spotify.com/',
-        trackCount: validUris.length,
-        simulated: true,
-      });
-    }
-    if (target === 'both' || target === 'user2') {
-      simulated.push({
-        ownerName: user2Name,
-        name: playlistName,
-        url: 'https://open.spotify.com/',
-        trackCount: validUris.length,
-        simulated: true,
-      });
-    }
-    session.exportedPlaylists = simulated;
-    res.json({
-      exportedPlaylists: simulated,
-      session: toClientSessionSnapshot(session),
-    });
-    return;
-  }
 
   try {
     const created: ExportedPlaylistRecord[] = [];
@@ -463,7 +388,6 @@ comparisonRouter.post('/api/export', async (req, res) => {
         name: playlistName,
         url: pl.url,
         trackCount: validUris.length,
-        simulated: false,
       });
     }
 
@@ -480,7 +404,6 @@ comparisonRouter.post('/api/export', async (req, res) => {
         name: playlistName,
         url: pl.url,
         trackCount: validUris.length,
-        simulated: false,
       });
     }
 
@@ -489,6 +412,19 @@ comparisonRouter.post('/api/export', async (req, res) => {
         error: 'No connected Spotify account available to receive the playlist.',
       });
       return;
+    }
+
+    if (session.mode === 'match' && created[0]) {
+      void sendMatchNotificationEmail({
+        subject: `Compatify Match Playlist Created by ${user1Name}`,
+        text: [
+          `${user1Name} exported a shared playlist from your custom /match link!`,
+          ``,
+          `Playlist: ${created[0].name}`,
+          `Tracks: ${created[0].trackCount}`,
+          `Link: ${created[0].url}`,
+        ].join('\n'),
+      });
     }
 
     session.exportedPlaylists = created;

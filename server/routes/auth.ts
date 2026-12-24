@@ -13,6 +13,7 @@ import {
   getStateCookieOptions,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
+  sanitizeReturnPath,
   type ComparisonMode,
   type UserSlot,
 } from '../state.ts';
@@ -24,23 +25,29 @@ const SPOTIFY_SCOPE =
 
 export const authRouter = Router();
 
-authRouter.get('/api/auth/url', (req, res) => {
+function buildSpotifyAuthRedirect(
+  req: import('express').Request,
+  res: import('express').Response,
+): { url: string; redirectUri: string; userSlot: UserSlot; returnPath: string } | { error: string; status: number; userSlot: UserSlot; returnPath: string } {
+  const userSlot: UserSlot = String(req.query['user']) === '2' ? 2 : 1;
+  const requestedMode: ComparisonMode =
+    req.query['mode'] === 'match' ? 'match' : 'friends';
+  const returnPath = sanitizeReturnPath(req.query['returnPath']);
+  const inviteCode =
+    typeof req.query['invite'] === 'string' ? req.query['invite'] : undefined;
+
   const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
   const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim();
 
   if (!clientId || !clientSecret) {
-    res.status(500).json({
+    return {
       error:
-        'Spotify OAuth is not configured yet. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets (or Heroku Config Vars), or try Demo Mode.',
-    });
-    return;
+        'Spotify OAuth is not configured yet. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets (or Heroku Config Vars).',
+      status: 500,
+      userSlot,
+      returnPath,
+    };
   }
-
-  const userSlot: UserSlot = String(req.query['user']) === '2' ? 2 : 1;
-  const requestedMode: ComparisonMode =
-    req.query['mode'] === 'public-playlist' ? 'public-playlist' : 'friends';
-  const inviteCode =
-    typeof req.query['invite'] === 'string' ? req.query['invite'] : undefined;
 
   let session;
   let shouldSetSessionCookie = false;
@@ -48,10 +55,13 @@ authRouter.get('/api/auth/url', (req, res) => {
   if (inviteCode) {
     const invited = getSessionByInviteCode(inviteCode);
     if (!invited) {
-      res.status(404).json({
-        error: 'This invite link has expired or does not exist. Start a fresh comparison instead.',
-      });
-      return;
+      return {
+        error:
+          'This invite link has expired or does not exist. Start a fresh comparison instead.',
+        status: 404,
+        userSlot,
+        returnPath,
+      };
     }
     session = invited;
     shouldSetSessionCookie = true;
@@ -61,13 +71,10 @@ authRouter.get('/api/auth/url', (req, res) => {
     session = result.session;
     shouldSetSessionCookie = result.isNew;
 
-    if (userSlot === 1 && session.mode === 'demo') {
-      // Switching out of demo into live Spotify login starts a clean session
+    if (userSlot === 1 && session.mode !== requestedMode) {
       const fresh = getOrCreateSession(undefined, requestedMode);
       session = fresh.session;
       shouldSetSessionCookie = true;
-    } else if (userSlot === 1) {
-      session.mode = requestedMode;
     }
   }
 
@@ -78,25 +85,56 @@ authRouter.get('/api/auth/url', (req, res) => {
     });
   }
 
-  const { state, nonce } = createOAuthState(session.id, userSlot);
+  const { state, nonce } = createOAuthState(session.id, userSlot, returnPath);
   res.cookie(STATE_COOKIE_NAME, nonce, {
     ...getStateCookieOptions(),
     maxAge: 10 * 60 * 1000,
   });
 
+  const redirectUri = getRedirectUri('/auth/callback');
   const params = new URLSearchParams({
     client_id: clientId,
-    redirect_uri: getRedirectUri('/auth/callback'),
+    redirect_uri: redirectUri,
     response_type: 'code',
     scope: SPOTIFY_SCOPE,
     state,
     show_dialog: 'true',
   });
 
-  res.json({
+  return {
     url: `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}`,
-    redirectUri: getRedirectUri('/auth/callback'),
-  });
+    redirectUri,
+    userSlot,
+    returnPath,
+  };
+}
+
+authRouter.get('/api/auth/url', (req, res) => {
+  const result = buildSpotifyAuthRedirect(req, res);
+  if ('error' in result) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ url: result.url, redirectUri: result.redirectUri });
+});
+
+authRouter.get('/auth/start', (req, res) => {
+  const result = buildSpotifyAuthRedirect(req, res);
+  if ('error' in result) {
+    res
+      .status(result.status)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          result.userSlot,
+          result.returnPath,
+          result.error,
+        ),
+      );
+    return;
+  }
+  res.redirect(302, result.url);
 });
 
 authRouter.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
@@ -119,9 +157,11 @@ authRouter.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackHtml(
           false,
           undefined,
+          pending?.returnPath ?? '/',
           error === 'access_denied'
             ? 'Spotify login was cancelled.'
-            : error || 'Invalid or expired OAuth state. Please try connecting again.',
+            : error ||
+                'Invalid or expired OAuth state. Please try connecting again.',
         ),
       );
     return;
@@ -155,9 +195,9 @@ authRouter.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     };
 
     if (!tokenResp.ok || !tokenData.access_token) {
-      throw new Error(
-        tokenData.error_description || tokenData.error || 'Token exchange failed',
-      );
+      const detail =
+        tokenData.error_description || tokenData.error || 'Token exchange failed';
+      throw new Error(`Spotify token exchange failed: ${detail}`);
     }
 
     const profile = await getCurrentUser(tokenData.access_token);
@@ -176,9 +216,24 @@ authRouter.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
       maxAge: 24 * 60 * 60 * 1000,
     });
 
-    res.type('html').send(renderOAuthCallbackHtml(true, pending.userSlot));
+    res
+      .type('html')
+      .send(renderOAuthCallbackHtml(true, pending.userSlot, pending.returnPath));
   } catch (err) {
     console.error('Spotify OAuth callback error:', err);
+    const rawMsg = err instanceof Error ? err.message : '';
+    let userFacingError =
+      'Could not complete Spotify login. Check your Spotify Client ID, Client Secret, and Redirect URI.';
+    if (rawMsg.includes('(403)')) {
+      userFacingError =
+        'Spotify rejected access to this account (403). For Spotify Personal/Development apps, add your Spotify email under User Management in the Spotify Developer Dashboard.';
+    } else if (rawMsg.toLowerCase().includes('invalid_client')) {
+      userFacingError =
+        'Spotify rejected the app credentials (invalid_client). Verify SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET match the same Spotify app.';
+    } else if (rawMsg.toLowerCase().includes('redirect_uri')) {
+      userFacingError =
+        'Spotify Redirect URI mismatch. Add this app’s /auth/callback URL to your Spotify Developer Dashboard.';
+    }
     res
       .status(500)
       .type('html')
@@ -186,7 +241,8 @@ authRouter.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackHtml(
           false,
           pending.userSlot,
-          'Could not complete Spotify token exchange. Check your Spotify credentials and Redirect URI.',
+          pending.returnPath,
+          userFacingError,
         ),
       );
   }

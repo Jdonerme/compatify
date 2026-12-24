@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Disc3, Heart, Link2, Search } from 'lucide-react';
+import { Check, Disc3, Heart, Search } from 'lucide-react';
 import { fetchUserPlaylists } from '../lib/api.ts';
 import type { ComparisonMode, PlaylistSummary, UserSlot } from '../types.ts';
 
@@ -9,11 +9,10 @@ interface SourcePickerProps {
   userSlot: UserSlot;
   displayName: string;
   mode: ComparisonMode;
-  defaultMatchPlaylistId: string;
+  onStartOver: () => void;
   onSubmit: (selection: {
     includeSaved: boolean;
     playlistIds: string[];
-    publicPlaylistInput?: string;
   }) => void;
 }
 
@@ -21,7 +20,7 @@ export function SourcePicker({
   userSlot,
   displayName,
   mode,
-  defaultMatchPlaylistId,
+  onStartOver,
   onSubmit,
 }: SourcePickerProps) {
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
@@ -32,7 +31,6 @@ export function SourcePicker({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('default');
-  const [publicPlaylistInput, setPublicPlaylistInput] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -43,9 +41,6 @@ export function SourcePicker({
       .then(({ playlists: list }) => {
         if (!active) return;
         setPlaylists(list);
-        if (mode === 'demo') {
-          setSelectedIds(new Set(list.map((p) => p.id)));
-        }
       })
       .catch((err) => {
         if (!active) return;
@@ -60,7 +55,7 @@ export function SourcePicker({
     return () => {
       active = false;
     };
-  }, [userSlot, mode]);
+  }, [userSlot]);
 
   // Filtering and sorting NEVER discards selectedIds
   const visiblePlaylists = useMemo(() => {
@@ -108,8 +103,6 @@ export function SourcePicker({
     onSubmit({
       includeSaved,
       playlistIds: [...selectedIds],
-      publicPlaylistInput:
-        mode === 'public-playlist' ? publicPlaylistInput.trim() : undefined,
     });
   };
 
@@ -118,37 +111,30 @@ export function SourcePicker({
       onSubmit={handleSubmit}
       className="mx-auto w-full max-w-3xl rounded-xl border border-[#1E3A4A] bg-[#0B1E29]/90 p-6 backdrop-blur-md sm:p-8"
     >
-      <div className="flex flex-col gap-1 border-b border-[#1E3A4A] pb-5">
-        <p className="text-sm font-medium text-[#B5E2F0]">
-          Step {userSlot === 1 ? '1' : '2'} of 2 · {displayName}
-        </p>
-        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F1F8FB]">
-          Choose which music to include
-        </h2>
-        <p className="text-sm text-[#9BB7C4]">
-          Pick your Saved Songs, any playlists you want to compare, or both. Your selections stay intact when you sort or search.
-        </p>
-      </div>
-
-      {mode === 'public-playlist' && userSlot === 1 && (
-        <div className="mt-6 rounded-lg border border-[#1E3A4A] bg-[#07151D] p-4">
-          <label
-            htmlFor="public-playlist-input"
-            className="flex items-center gap-2 text-sm font-medium text-[#F1F8FB]"
-          >
-            <Link2 className="h-4 w-4 text-[#B5E2F0]" aria-hidden="true" />
-            Target Public Spotify Playlist (optional)
-          </label>
-          <input
-            id="public-playlist-input"
-            type="text"
-            value={publicPlaylistInput}
-            onChange={(e) => setPublicPlaylistInput(e.target.value)}
-            placeholder={`Paste a Spotify playlist URL or ID (defaults to ${defaultMatchPlaylistId})`}
-            className="mt-2 w-full rounded-lg border border-[#244354] bg-[#0B1E29] px-3.5 py-2.5 text-sm text-[#F1F8FB] placeholder:text-[#6A8B9B] focus:border-[#B5E2F0] focus:outline-none"
-          />
+      <div className="flex items-start justify-between gap-4 border-b border-[#1E3A4A] pb-5">
+        <div className="flex flex-col gap-1">
+          <p className="text-sm font-medium text-[#B5E2F0]">
+            {mode === 'match'
+              ? displayName
+              : `Step ${userSlot === 1 ? '1' : '2'} of 2 · ${displayName}`}
+          </p>
+          <h2 className="font-display text-2xl font-bold tracking-tight text-[#F1F8FB]">
+            Choose which music to include
+          </h2>
+          <p className="text-sm text-[#9BB7C4]">
+            Pick your Saved Songs, any playlists you want to compare, or both.
+            Your selections stay intact when you sort or search.
+          </p>
         </div>
-      )}
+
+        <button
+          type="button"
+          onClick={onStartOver}
+          className="cursor-pointer text-xs font-medium text-[#9BB7C4] hover:text-[#F1F8FB] hover:underline whitespace-nowrap shrink-0"
+        >
+          Start over
+        </button>
+      </div>
 
       {/* Saved Songs toggle */}
       <div className="mt-6">
@@ -347,8 +333,8 @@ export function SourcePicker({
           disabled={totalSelectedSources === 0}
           className="cursor-pointer rounded-lg bg-[#1DB954] px-6 py-2.5 text-sm font-semibold text-[#04140A] transition-colors hover:bg-[#22C95E] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B5E2F0]"
         >
-          {mode === 'public-playlist'
-            ? 'Compare with Playlist'
+          {mode === 'match'
+            ? 'See Our Compatibility'
             : userSlot === 1
               ? 'Load My Music'
               : 'Load & Compare Now'}

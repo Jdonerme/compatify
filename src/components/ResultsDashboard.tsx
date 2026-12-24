@@ -56,14 +56,14 @@ export function ResultsDashboard({
   );
 
   const defaultPlaylistName =
-    session.mode === 'public-playlist'
+    session.mode === 'match'
       ? `Compatify — ${user1Name} × ${user2Name}`
       : `Compatify — ${user1Name} + ${user2Name}`;
 
   const [playlistName, setPlaylistName] = useState(defaultPlaylistName);
-  const [isPublic, setIsPublic] = useState(session.mode === 'public-playlist');
+  const [isPublic, setIsPublic] = useState(session.mode === 'match');
   const [exportTarget, setExportTarget] = useState<'both' | 'user1' | 'user2'>(
-    session.mode === 'public-playlist' ? 'user1' : 'both',
+    session.mode === 'match' ? 'user1' : 'both',
   );
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -115,7 +115,7 @@ export function ResultsDashboard({
         trackUris: [...selectedUris],
         playlistName,
         isPublic,
-        target: session.mode === 'public-playlist' ? 'user1' : exportTarget,
+        target: session.mode === 'match' ? 'user1' : exportTarget,
       });
       setExported(res.exportedPlaylists);
       onSessionUpdated(res.session);
@@ -161,7 +161,6 @@ export function ResultsDashboard({
 
             <div className="text-center sm:text-left">
               <p className="text-sm font-medium text-[#B5E2F0]">
-                {session.mode === 'demo' ? 'Demo Comparison · ' : ''}
                 {user1Name} &amp; {user2Name}
               </p>
               <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#F1F8FB] sm:text-4xl">
@@ -448,7 +447,7 @@ export function ResultsDashboard({
                     />
                   </div>
 
-                  {session.mode !== 'public-playlist' && (
+                  {session.mode !== 'match' && (
                     <div>
                       <span className="block text-xs font-medium text-[#9BB7C4]">
                         Save To Account
@@ -513,9 +512,7 @@ export function ResultsDashboard({
                 {exported.length > 0 && (
                   <div className="mt-5 space-y-2.5 rounded-lg border border-[#1DB954]/40 bg-[#1DB954]/10 p-4">
                     <p className="text-xs font-semibold text-[#86EFAC]">
-                      {exported[0].simulated
-                        ? 'Demo playlist created!'
-                        : 'Playlist saved to Spotify!'}
+                      Playlist saved to Spotify!
                     </p>
                     {exported.map((item) => (
                       <div
@@ -528,20 +525,18 @@ export function ResultsDashboard({
                             {item.trackCount} tracks
                           </span>
                         </span>
-                        {!item.simulated && (
-                          <a
-                            href={item.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex shrink-0 items-center gap-1 font-medium text-[#B5E2F0] hover:underline"
-                          >
-                            Open
-                            <ExternalLink
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
-                          </a>
-                        )}
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 font-medium text-[#B5E2F0] hover:underline"
+                        >
+                          Open
+                          <ExternalLink
+                            className="h-3 w-3"
+                            aria-hidden="true"
+                          />
+                        </a>
                       </div>
                     ))}
                   </div>
