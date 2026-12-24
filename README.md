@@ -1,5 +1,5 @@
 Compatify
-========
+=========
 
 ![Screenshot](/home.jpg "Home Screen")
 
@@ -16,23 +16,18 @@ to test their musical compatibilities with us.
 Description
 -----------
 
-Compatify was a project we completed over 12 hours at the 5C Hackathon 
-(Spring 2016) at Pomona College. The app looks at Spotify users' saved music and
-determines the similarity in their tastes in music. When two users use Compatify,
-it also creates a playlist of songs that both of the users enjoy.
+Compatify was originally built over 12 hours at the 5C Hackathon (Spring 2016)
+at Pomona College. It compares two Spotify users' saved libraries and selected
+playlists, matches songs across deluxe albums, remasters, and featured artist
+credits, counts each unique song once for compatibility scoring and rankings
+while keeping all shared versions ready for export, surfaces exclusive-track
+recommendations, and builds a shared Spotify playlist.
 
-In 2018, an update was added so that different tracks that corresponded to the 
-same version of the same song would be recognized as identical. (i.e. the deluxe 
-album track and the normal album track are still considred the same song. 
-Different versions of the same song are still considered distinct.
+Tech Stack
+----------
 
-Songs are considered the same if they are of the same length, have the same 
-artists and have the same title.
-
-How We Built It
----------------
-
-We used Python, Flask, and Spotipy to develop our backend, and HTML/CSS, Bootstrap, Javascript, and D3.js to develop our frontend.
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, custom responsive SVG gauge
+- **Backend:** Node.js 22, TypeScript, Express, Spotify Web API
 
 Roles
 -----
@@ -44,12 +39,30 @@ Backend & Spotify API: Joon Hee Lee
 Logic & Algorithms: Joseph Donermeyer
 
 Local Use
------------
-To install requirements, run
-pip install -r requirements.txt
+---------
 
-Then, from the app folder, run
-python3 app.py
+1. Copy `.env.example` and configure `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
+2. Install dependencies:
+   `npm install`
+3. Run unit tests:
+   `npm test`
+4. Start the development server on port 3000:
+   `npm run dev`
 
-For local use, the production variable in app.py needs to be set to False. The service will run
-on port 8888
+Deploying to Heroku (`compatify.herokuapp.com`)
+-----------------------------------------------
+
+This repository includes `Procfile`, `engines.node` (`22.x`), and `heroku-postbuild`.
+When deploying to the existing Heroku app (which previously used Python), run these
+one-time steps:
+
+1. Switch the buildpack to Node.js:
+   `heroku buildpacks:set heroku/nodejs -a compatify`
+2. Set your Heroku Config Vars:
+   - `SPOTIFY_CLIENT_ID`
+   - `SPOTIFY_CLIENT_SECRET`
+   - `APP_URL=https://compatify.herokuapp.com`
+3. Add `https://compatify.herokuapp.com/auth/callback` to your Redirect URIs in
+   the Spotify Developer Dashboard.
+4. Deploy:
+   `git push heroku main`
